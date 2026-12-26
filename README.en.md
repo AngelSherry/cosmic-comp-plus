@@ -4,13 +4,14 @@
 
 A patched build of the COSMIC compositor for Arch Linux. It improves multi-monitor behavior, mouse control in games, and window menus. The package is now called `cosmic-comp-plus` (formerly `cosmic-comp-vrr-fix`).
 
-[Download for x86_64](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.45) · [Install, upgrade, or roll back](INSTALL.en.md) · [Optional setup](integration/README.en.md)
+[Download for x86_64](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46) · [Install, upgrade, or roll back](INSTALL.en.md) · [Optional setup](integration/README.en.md)
 
 ## Displays and streaming
 
 - Keep variable refresh rates (VRR) within the display’s supported range to reduce flicker at low frame rates.
 - Reduce trails from window shadows and background blur on dual-GPU systems.
 - Fix laptops failing to suspend when the lid closes with an external display connected but disabled.
+- Prevent display detection from interrupting suspend when you close the lid or choose Sleep.
 - Keep Sunshine from capturing unfinished frames.
 - Show touch points in the stream when using Moonlight’s touchscreen controls.
 

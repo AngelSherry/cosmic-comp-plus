@@ -4,13 +4,14 @@
 
 適用於 Arch Linux 的 COSMIC 視窗合成器修補版，改善多螢幕顯示、遊戲滑鼠控制和視窗選單。套件名稱為 `cosmic-comp-plus`，前身為 `cosmic-comp-vrr-fix`。
 
-[下載 x86_64 套件](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.45) · [安裝、升級與回退](INSTALL.md) · [選用設定](integration/README.md)
+[下載 x86_64 套件](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46) · [安裝、升級與回退](INSTALL.md) · [選用設定](integration/README.md)
 
 ## 顯示與串流
 
 - 依照螢幕支援的範圍調整可變更新率（VRR），減少低幀率時的閃爍。
 - 減少雙顯卡環境下，視窗陰影和背景模糊留下的殘影。
 - 修正外接螢幕已停用時，筆電合蓋後無法自動睡眠的問題。
+- 修正偵測螢幕時，合蓋或手動睡眠偶爾失敗的問題。
 - 避免 Sunshine 擷取到還沒畫完的影格。
 - 使用 Moonlight 觸控時，在串流畫面上顯示手指落點。
 

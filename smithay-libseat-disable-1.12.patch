@@ -1,0 +1,122 @@
+diff --git a/src/backend/session/libseat.rs b/src/backend/session/libseat.rs
+index 8a47aaa..a2fd097 100644
+--- a/src/backend/session/libseat.rs
++++ b/src/backend/session/libseat.rs
+@@ -5,15 +5,11 @@
+ 
+ use libseat::{Seat, SeatEvent};
+ use std::{
+-    cell::RefCell,
++    cell::{Cell, RefCell},
+     collections::HashMap,
+     os::unix::io::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd},
+     path::Path,
+     rc::{Rc, Weak},
+-    sync::{
+-        Arc,
+-        atomic::{AtomicBool, Ordering},
+-    },
+ };
+ 
+ use rustix::{fs::OFlags, io::Errno};
+@@ -30,7 +26,8 @@ use tracing::{debug, info_span, instrument};
+ #[derive(Debug)]
+ struct LibSeatSessionImpl {
+     seat: RefCell<Seat>,
+-    active: Arc<AtomicBool>,
++    active: Cell<Option<u64>>,
++    disable_epoch: Rc<Cell<u64>>,
+     devices: RefCell<HashMap<RawFd, libseat::Device>>,
+ }
+ 
+@@ -52,7 +49,7 @@ pub struct LibSeatSession {
+ #[derive(Debug)]
+ pub struct LibSeatSessionNotifier {
+     internal: Rc<LibSeatSessionImpl>,
+-    rx: Channel<SeatEvent>,
++    rx: Channel<(SeatEvent, u64)>,
+     token: Option<Token>,
+     span: tracing::Span,
+ }
+@@ -64,18 +61,22 @@ impl LibSeatSession {
+         let _guard = span.enter();
+         let (tx, rx) = calloop::channel::channel();
+ 
+-        let seat = {
+-            Seat::open(move |_seat, event| match event {
+-                SeatEvent::Enable => {
+-                    debug!("Enable callback called");
+-                    tx.send(event).unwrap();
+-                }
++        // The seat fd and the channel have separate calloop tokens. Invalidate
++        // access in libseat's callback, not one dispatch later. Never borrow the
++        // seat here; dispatch() may already be holding its RefCell. A queued
++        // Enable cannot undo a Disable delivered later in the same dispatch.
++        let disable_epoch = Rc::new(Cell::new(0_u64));
++        let epoch = disable_epoch.clone();
++        let seat = Seat::open(move |_seat, event| {
++            match event {
++                SeatEvent::Enable => debug!("Enable callback called"),
+                 SeatEvent::Disable => {
++                    epoch.set(epoch.get().wrapping_add(1));
+                     debug!("Disable callback called");
+-                    tx.send(event).unwrap();
+                 }
+-            })
+-        };
++            }
++            tx.send((event, epoch.get())).unwrap();
++        });
+ 
+         drop(_guard);
+         seat.map(|mut seat| {
+@@ -84,11 +85,21 @@ impl LibSeatSession {
+             // In some cases enable_seat event is available right after startup
+             // so, we can dispatch it
+             seat.dispatch(0).unwrap();
+-            let active = matches!(rx.try_recv(), Ok(SeatEvent::Enable));
++            let active = match rx.try_recv() {
++                Ok((SeatEvent::Enable, epoch)) => Some(epoch),
++                Ok((SeatEvent::Disable, _)) => {
++                    if let Err(err) = seat.disable() {
++                        tracing::warn!(?err, "Failed to acknowledge initial seat disable");
++                    }
++                    None
++                }
++                Err(_) => None,
++            };
+ 
+             let internal = Rc::new(LibSeatSessionImpl {
+                 seat: RefCell::new(seat),
+-                active: Arc::new(AtomicBool::new(active)),
++                active: Cell::new(active),
++                disable_epoch,
+                 devices: RefCell::new(HashMap::new()),
+             });
+ 
+@@ -173,7 +184,7 @@ impl Session for LibSeatSession {
+ 
+     fn is_active(&self) -> bool {
+         if let Some(internal) = self.internal.upgrade() {
+-            internal.active.load(Ordering::SeqCst)
++            internal.active.get() == Some(internal.disable_epoch.get())
+         } else {
+             false
+         }
+@@ -218,13 +229,13 @@ impl EventSource for LibSeatSessionNotifier {
+         let internal = &self.internal;
+         self.rx
+             .process_events(readiness, token, |event, _| match event {
+-                channel::Event::Msg(event) => match event {
++                channel::Event::Msg((event, epoch)) => match event {
+                     SeatEvent::Enable => {
+-                        internal.active.store(true, Ordering::SeqCst);
++                        internal.active.set(Some(epoch));
+                         callback(SessionEvent::ActivateSession, &mut ());
+                     }
+                     SeatEvent::Disable => {
+-                        internal.active.store(false, Ordering::SeqCst);
++                        internal.active.set(None);
+                         internal.seat.borrow_mut().disable().unwrap();
+                         callback(SessionEvent::PauseSession, &mut ());
+                     }

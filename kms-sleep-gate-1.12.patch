@@ -1,0 +1,793 @@
+diff --git a/src/backend/kms/device.rs b/src/backend/kms/device.rs
+index 651a481..05a03db 100644
+--- a/src/backend/kms/device.rs
++++ b/src/backend/kms/device.rs
+@@ -175,7 +175,7 @@ impl State {
+         path: &Path,
+         dh: &DisplayHandle,
+     ) -> Result<Vec<Output>> {
+-        if !self.backend.kms().session.is_active() {
++        if !self.backend.kms().display_ready() {
+             return Ok(Vec::new());
+         }
+ 
+@@ -272,7 +272,7 @@ impl State {
+     }
+ 
+     pub fn device_changed(&mut self, dev: dev_t) -> Result<Vec<Output>> {
+-        if !self.backend.kms().session.is_active() {
++        if !self.backend.kms().display_ready() {
+             return Ok(Vec::new());
+         }
+ 
+@@ -368,6 +368,9 @@ impl State {
+         path: &Path,
+         dh: &DisplayHandle,
+     ) -> Result<Vec<Output>> {
++        if !self.backend.kms().display_ready() {
++            return Ok(Vec::new());
++        }
+         let backend = self.backend.kms();
+         let drm_node = backend
+             .drm_devices
+@@ -641,6 +644,9 @@ impl State {
+     }
+ 
+     pub fn refresh_output_config(&mut self) -> Result<()> {
++        if !self.backend.kms().display_ready() {
++            return Ok(());
++        }
+         self.common.config.read_outputs(
+             &mut self.common.output_configuration_state,
+             &mut self.backend,
+diff --git a/src/backend/kms/display_gate.rs b/src/backend/kms/display_gate.rs
+new file mode 100644
+index 0000000..8a6bca5
+--- /dev/null
++++ b/src/backend/kms/display_gate.rs
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++//! Serialise hotplug and resume work with libseat and logind. All transitions
++//! run on the compositor thread. No DRM fd, connector id or stale path is held
++//! over a pause: the live udev list is authoritative when we drain a batch.
++
++use super::DeviceId;
++use std::collections::BTreeSet;
++
++#[derive(Debug, Default, PartialEq)]
++enum SeatState {
++    #[default]
++    Running,
++    Paused,
++    Resuming,
++}
++
++#[derive(Debug, Default)]
++pub(super) struct Batch {
++    pub resume: bool,
++    pub changed: BTreeSet<DeviceId>,
++    pub removed: BTreeSet<DeviceId>,
++}
++
++#[derive(Debug, Default)]
++pub(super) struct DisplayGate {
++    seat: SeatState,
++    sleeping: bool,
++    scheduled: bool,
++    pending: Batch,
++}
++
++impl DisplayGate {
++    pub fn ready(&self, active: bool) -> bool {
++        active && !self.sleeping && self.seat == SeatState::Running
++    }
++
++    pub fn prepare_sleep(&mut self, start: bool) -> bool {
++        std::mem::replace(&mut self.sleeping, start) != start
++    }
++
++    pub fn pending_count(&self) -> usize {
++        self.pending.changed.len() + self.pending.removed.len()
++    }
++
++    // A second Pause can overtake a deferred activation. In that case the
++    // hardware never resumed, so only cancel the queued resume.
++    pub fn pause(&mut self) -> bool {
++        let running = self.seat == SeatState::Running;
++        self.seat = SeatState::Paused;
++        running
++    }
++
++    pub fn activate(&mut self) {
++        self.seat = SeatState::Resuming;
++    }
++
++    pub fn change(&mut self, dev: DeviceId) {
++        self.pending.changed.insert(dev);
++    }
++
++    pub fn remove(&mut self, dev: DeviceId) {
++        self.pending.changed.remove(&dev);
++        // Retain removal even if the same dev_t gets reused before we run.
++        self.pending.removed.insert(dev);
++    }
++
++    fn runnable(&self, active: bool) -> bool {
++        active && !self.sleeping && self.seat != SeatState::Paused
++    }
++
++    pub fn schedule(&mut self, active: bool) -> bool {
++        if self.scheduled || !self.runnable(active) {
++            return false;
++        }
++        self.scheduled = self.seat == SeatState::Resuming
++            || !self.pending.changed.is_empty()
++            || !self.pending.removed.is_empty();
++        self.scheduled
++    }
++
++    // Recheck after *all* ready sources, including libseat, were dispatched.
++    pub fn drain(&mut self, active: bool) -> Option<Batch> {
++        if !std::mem::take(&mut self.scheduled) || !self.runnable(active) {
++            return None;
++        }
++        let mut work = std::mem::take(&mut self.pending);
++        work.resume = self.seat == SeatState::Resuming;
++        self.seat = SeatState::Running;
++        Some(work)
++    }
++}
+diff --git a/src/backend/kms/mod.rs b/src/backend/kms/mod.rs
+index f62384b..83fcece 100644
+--- a/src/backend/kms/mod.rs
++++ b/src/backend/kms/mod.rs
+@@ -9,10 +9,7 @@ use crate::{
+ };
+ 
+ use anyhow::{self, Context, Result};
+-use calloop::{
+-    LoopSignal,
+-    timer::{TimeoutAction, Timer},
+-};
++use calloop::timer::{TimeoutAction, Timer};
+ use cosmic_comp_config::output::comp::{AdaptiveSync, OutputState};
+ use indexmap::IndexMap;
+ use render::gles::GbmGlowBackend;
+@@ -39,6 +36,7 @@ use smithay::{
+             },
+         },
+         input::{self, Libinput},
++        rustix::fs::Dev as DeviceId,
+         wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1::TrancheFlags,
+         wayland_server::{Client, DisplayHandle},
+     },
+@@ -60,6 +58,7 @@ use std::{
+ };
+ 
+ mod device;
++mod display_gate;
+ mod dmabuf_sampling;
+ mod drm_helpers;
+ pub mod render;
+@@ -80,6 +79,8 @@ pub struct KmsState {
+     pub api: GpuManager<GbmGlowBackend<DrmDeviceFd>>,
+ 
+     pub session: LibSeatSession,
++    display_gate: display_gate::DisplayGate,
++    udev: Dispatcher<'static, UdevBackend, State>,
+     libinput: Libinput,
+ 
+     pub syncobj_state: Option<DrmSyncobjState>,
+@@ -91,6 +92,7 @@ pub struct KmsGuard<'a> {
+     pub primary_node: Arc<RwLock<Option<DrmNode>>>,
+     api: &'a mut GpuManager<GbmGlowBackend<DrmDeviceFd>>,
+     session: &'a LibSeatSession,
++    display_gate: &'a display_gate::DisplayGate,
+ }
+ 
+ pub fn init_backend(
+@@ -110,20 +112,17 @@ pub fn init_backend(
+         .context("Failed to initialize udev connection")?;
+ 
+     // handle session events
+-    let loop_signal = event_loop.get_signal();
+-    let dispatcher = udev_dispatcher.clone();
+     event_loop
+         .handle()
+         .insert_source(notifier, move |event, &mut (), state| match event {
+             SessionEvent::ActivateSession => {
+-                state.resume_session(
+-                    dispatcher.clone(),
+-                    state.common.event_loop_handle.clone(),
+-                    loop_signal.clone(),
+-                );
++                state.backend.kms().display_gate.activate();
++                state.schedule_display_update();
+             }
+             SessionEvent::PauseSession => {
+-                state.pause_session();
++                if state.backend.kms().display_gate.pause() {
++                    state.pause_session();
++                }
+             }
+         })
+         .map_err(|err| err.error)
+@@ -138,12 +137,21 @@ pub fn init_backend(
+         api: GpuManager::new(GbmGlowBackend::new()).context("Failed to initialize gpu backend")?,
+ 
+         session,
++        display_gate: display_gate::DisplayGate::default(),
++        udev: udev_dispatcher.clone(),
+         libinput: libinput_context,
+ 
+         syncobj_state: None,
+         dmabuf_global: None,
+     });
+ 
++    #[cfg(feature = "logind")]
++    if let Err(err) =
++        crate::dbus::logind::watch_sleep(&state.common.dbus_state, &event_loop.handle())
++    {
++        warn!(?err, "Cannot monitor sleep; using seat notifications only");
++    }
++
+     // manually add already present gpus
+     let mut failed_gpus = Vec::new();
+     let mut outputs = Vec::new();
+@@ -186,27 +194,31 @@ pub fn init_backend(
+         }
+     }
+ 
+-    for (dev, path) in failed_gpus {
+-        let dh = dh.clone();
++    for (dev, _) in failed_gpus {
+         let mut duration = Duration::from_millis(500);
+         event_loop
+             .handle()
+             .insert_source(Timer::from_duration(duration), move |_, _, state| {
+-                match state.device_added(dev, &path, &dh.clone()) {
+-                    Ok(added) => state.refresh_devices(true, added),
+-                    Err(err) => {
+-                        warn!(
+-                            "Failed to add device {}: {:?}. Retrying",
+-                            path.display(),
+-                            err
+-                        );
+-                        duration *= 2;
+-                        if duration < Duration::from_secs(5) {
+-                            return TimeoutAction::ToDuration(duration);
+-                        }
+-                    }
++                // Retries can also precede Disable in this poll. Do not open
++                // an old path here or bypass the same end-of-batch check.
++                let kms = state.backend.kms();
++                if kms.has_drm_device(dev)
++                    || !kms
++                        .udev
++                        .as_source_ref()
++                        .device_list()
++                        .any(|(id, _)| id == dev)
++                {
++                    return TimeoutAction::Drop;
++                }
++                kms.display_gate.change(dev);
++                state.schedule_display_update();
++                duration *= 2;
++                if duration < Duration::from_secs(5) {
++                    TimeoutAction::ToDuration(duration)
++                } else {
++                    TimeoutAction::Drop
+                 }
+-                TimeoutAction::Drop
+             })
+             .map_err(|err| err.error)
+             .with_context(|| "Failed to schedule delayed device scan")?;
+@@ -372,34 +384,14 @@ fn init_udev(
+     let udev_backend = UdevBackend::new(&seat)?;
+ 
+     let dispatcher = Dispatcher::new(udev_backend, move |event, _, state: &mut State| {
+-        let dh = state.common.display_handle.clone();
+-        match match event {
+-            UdevEvent::Added {
+-                device_id,
+-                ref path,
+-            } => state
+-                .device_added(device_id, path, &dh)
+-                .with_context(|| format!("Failed to add drm device: {}", device_id)),
+-            UdevEvent::Changed { device_id } => state
+-                .device_changed(device_id)
+-                .with_context(|| format!("Failed to update drm device: {}", device_id)),
+-            UdevEvent::Removed { device_id } => state
+-                .device_removed(device_id, &dh)
+-                .with_context(|| format!("Failed to remove drm device: {}", device_id))
+-                .map(|_| Vec::new()),
+-        } {
+-            Ok(added) => {
+-                debug!("Successfully handled udev event.");
+-
+-                state.refresh_devices(
+-                    matches!(event, UdevEvent::Added { .. } | UdevEvent::Removed { .. }),
+-                    added,
+-                );
+-            }
+-            Err(err) => {
+-                error!(?err, "Error while handling udev event.")
++        let gate = &mut state.backend.kms().display_gate;
++        match event {
++            UdevEvent::Added { device_id, .. } | UdevEvent::Changed { device_id } => {
++                gate.change(device_id);
+             }
++            UdevEvent::Removed { device_id } => gate.remove(device_id),
+         }
++        state.schedule_display_update();
+     });
+ 
+     evlh.register_dispatcher(dispatcher.clone())
+@@ -409,12 +401,114 @@ fn init_udev(
+ }
+ 
+ impl State {
+-    fn resume_session(
+-        &mut self,
+-        dispatcher: Dispatcher<'static, UdevBackend, Self>,
+-        loop_handle: LoopHandle<'static, State>,
+-        loop_signal: LoopSignal,
+-    ) {
++    #[cfg(feature = "logind")]
++    pub(crate) fn prepare_kms_sleep(&mut self, start: bool) {
++        let kms = self.backend.kms();
++        if !kms.display_gate.prepare_sleep(start) {
++            return;
++        }
++        // One line per transition, including aborted sleep, not per hotplug.
++        info!(
++            start,
++            active = kms.session.is_active(),
++            pending = kms.display_gate.pending_count(),
++            "KMS sleep transition"
++        );
++        // A cancelled sleep may never generate a libseat pause/activate pair.
++        if !start {
++            self.schedule_display_update();
++        }
++    }
++
++    // com.system76.PowerDaemon is another hotplug source, independent of udev.
++    pub(crate) fn power_hotplug(&mut self) {
++        let BackendData::Kms(kms) = &mut self.backend else {
++            return;
++        };
++        for node in kms.drm_devices.keys() {
++            kms.display_gate.change(node.dev_id());
++        }
++        self.schedule_display_update();
++    }
++
++    fn schedule_display_update(&mut self) {
++        let kms = self.backend.kms();
++        if kms.display_gate.schedule(kms.session.is_active()) {
++            self.common
++                .event_loop_handle
++                .insert_idle(State::flush_display_update);
++        }
++    }
++
++    fn flush_display_update(&mut self) {
++        let kms = self.backend.kms();
++        let Some(work) = kms.display_gate.drain(kms.session.is_active()) else {
++            return;
++        };
++        let dispatcher = kms.udev.clone();
++        let dh = self.common.display_handle.clone();
++        let mut refresh_primary = false;
++        let mut refresh = work.resume;
++        let mut added = Vec::new();
++
++        // Drop the previous instance before activating, even for reused dev_t.
++        for dev in work.removed {
++            if self.backend.kms().has_drm_device(dev) {
++                if let Err(err) = self.device_removed(dev, &dh) {
++                    error!(?err, dev, "Failed to remove drm device");
++                }
++                refresh_primary = true;
++                refresh = true;
++            }
++        }
++        if work.resume {
++            self.resume_session();
++        }
++
++        // UdevBackend updates its device list even when discovery is deferred.
++        // On resume reconcile all devices once, including changes while paused.
++        for (dev, path) in dispatcher.as_source_ref().device_list() {
++            if !work.resume && !work.changed.contains(&dev) {
++                continue;
++            }
++            let present = self.backend.kms().has_drm_device(dev);
++            let result = if present {
++                match self.device_changed(dev) {
++                    Err(err) if work.resume => {
++                        warn!(?err, ?path, "Failed to update drm device, re-opening");
++                        refresh_primary = true;
++                        let result = self.reopen_device(dev, path, &dh);
++                        if result.is_err()
++                            && let Err(err) = self.device_removed(dev, &dh)
++                        {
++                            error!(?err, ?path, "Failed to close lost drm device");
++                        }
++                        result
++                    }
++                    other => other,
++                }
++            } else {
++                self.device_added(dev, path, &dh)
++            };
++            match result {
++                Ok(outputs) => {
++                    refresh_primary |= !present;
++                    refresh = true;
++                    added.extend(outputs);
++                }
++                Err(err) => error!(?err, ?path, "Failed to reconcile drm device"),
++            }
++        }
++        if refresh {
++            self.refresh_devices(refresh_primary, added);
++        }
++        if work.resume {
++            OutputPowerState::refresh(self);
++            self.common.refresh();
++        }
++    }
++
++    fn resume_session(&mut self) {
+         let backend = self.backend.kms();
+ 
+         // recreate all graphics contexts
+@@ -439,76 +533,6 @@ impl State {
+                 lease_state.resume::<State>();
+             }
+         }
+-
+-        // update state and schedule new render,
+-        // after processing the rest of the pending event loop events
+-        let dispatcher = dispatcher.clone();
+-        loop_handle.insert_idle(move |state| {
+-            // add new devices, update devices now
+-            let mut added = Vec::new();
+-            for (dev, path) in dispatcher.as_source_ref().device_list() {
+-                let drm_node = match DrmNode::from_dev_id(dev) {
+-                    Ok(node) => node,
+-                    Err(err) => {
+-                        error!(?err, "Failed to read drm device {}.", path.display(),);
+-                        continue;
+-                    }
+-                };
+-                let dh = state.common.display_handle.clone();
+-
+-                if state.backend.kms().drm_devices.contains_key(&drm_node) {
+-                    match state.device_changed(dev) {
+-                        Ok(outputs) => added.extend(outputs),
+-                        Err(err) => {
+-                            error!(
+-                                ?err,
+-                                "Failed to update drm device {}. Re-opening",
+-                                path.display(),
+-                            );
+-                            match state.reopen_device(dev, path, &dh) {
+-                                Ok(outputs) => added.extend(outputs),
+-                                Err(err) => {
+-                                    error!(
+-                                        ?err,
+-                                        "Failed to re-open drm device {}. Device lost",
+-                                        path.display(),
+-                                    );
+-                                    if let Err(err) = state.device_removed(dev, &dh) {
+-                                        error!(
+-                                            ?err,
+-                                            "Failed to close drm device {}.",
+-                                            path.display(),
+-                                        );
+-                                    };
+-                                }
+-                            }
+-                        }
+-                    }
+-                } else {
+-                    match state.device_added(dev, path, &dh) {
+-                        Ok(outputs) => added.extend(outputs),
+-                        Err(err) => error!(?err, "Failed to add drm device {}.", path.display(),),
+-                    }
+-                }
+-            }
+-
+-            // update outputs
+-            if let Err(err) = state.refresh_output_config() {
+-                warn!("Unable to load output config: {}", err);
+-                if !added.is_empty() {
+-                    for output in added {
+-                        output.config_mut().enabled = OutputState::Disabled;
+-                    }
+-                    if let Err(err) = state.refresh_output_config() {
+-                        error!("Unrecoverable config error: {}", err);
+-                    }
+-                }
+-            }
+-
+-            OutputPowerState::refresh(state);
+-            state.common.refresh();
+-        });
+-        loop_signal.wakeup();
+     }
+ 
+     fn pause_session(&mut self) {
+@@ -687,6 +711,9 @@ impl State {
+     }
+ 
+     fn refresh_devices(&mut self, refresh_primary: bool, added_outputs: Vec<Output>) {
++        if !self.backend.kms().display_ready() {
++            return;
++        }
+         {
+             let backend = self.backend.kms();
+             if refresh_primary {
+@@ -715,6 +742,14 @@ impl State {
+ }
+ 
+ impl KmsState {
++    pub(crate) fn display_ready(&self) -> bool {
++        self.display_gate.ready(self.session.is_active())
++    }
++
++    fn has_drm_device(&self, dev: DeviceId) -> bool {
++        self.drm_devices.keys().any(|node| node.dev_id() == dev)
++    }
++
+     pub fn switch_vt(&mut self, num: i32) -> Result<(), anyhow::Error> {
+         self.session.change_vt(num).map_err(Into::into)
+     }
+@@ -933,6 +968,7 @@ impl KmsState {
+             primary_node: self.primary_node.clone(),
+             api: &mut self.api,
+             session: &self.session,
++            display_gate: &self.display_gate,
+         }
+     }
+ }
+@@ -1017,7 +1053,7 @@ impl KmsGuard<'_> {
+         startup_done: Arc<AtomicBool>,
+         clock: &Clock<Monotonic>,
+     ) -> Result<(), anyhow::Error> {
+-        if !self.session.is_active() {
++        if !self.display_gate.ready(self.session.is_active()) {
+             return Ok(());
+         }
+ 
+diff --git a/src/dbus/logind.rs b/src/dbus/logind.rs
+index 0fe31d4..2d3e75c 100644
+--- a/src/dbus/logind.rs
++++ b/src/dbus/logind.rs
+@@ -32,3 +32,37 @@ pub fn lid_closed(common: &Common) -> Result<bool> {
+             .context("Failed to talk to logind")
+     })
+ }
++
++mod sleep;
++
++pub(crate) fn watch_sleep(
++    dbus: &super::DBusState,
++    handle: &calloop::LoopHandle<'static, crate::state::State>,
++) -> Result<()> {
++    use calloop::channel::{self, Event};
++    use sleep::Transition;
++
++    let conn = dbus.0.system_conn.clone()?;
++    let (tx, rx) = channel::channel();
++    handle
++        .insert_source(rx, |event, _, state| match event {
++            Event::Msg(Transition::Preparing(lock)) => {
++                // This runs on the same thread as connector probes. Transfer the
++                // actual delay fd, so logind cannot proceed just because the
++                // signal was queued while this thread was still in an ioctl.
++                state.prepare_kms_sleep(true);
++                drop(lock);
++            }
++            Event::Msg(Transition::Awake) | Event::Closed => state.prepare_kms_sleep(false),
++        })
++        .map_err(|err| err.error)?;
++    dbus.spawn(async move {
++        if let Err(err) = sleep::monitor(&conn, tx).await {
++            tracing::warn!(
++                ?err,
++                "KMS sleep monitor stopped; using seat notifications only"
++            );
++        }
++    });
++    Ok(())
++}
+diff --git a/src/dbus/logind/sleep.rs b/src/dbus/logind/sleep.rs
+new file mode 100644
+index 0000000..2df2eab
+--- /dev/null
++++ b/src/dbus/logind/sleep.rs
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: GPL-3.0-only
++
++use calloop::channel::Sender;
++use cosmic_login1_zbus::manager::{InhibitType, ManagerProxy};
++use futures_util::{StreamExt, stream};
++use tracing::warn;
++use zbus::{Connection, OwnedFd, proxy::CacheProperties};
++
++pub(super) enum Transition {
++    Preparing(Option<OwnedFd>),
++    Awake,
++}
++
++async fn arm(manager: &ManagerProxy<'_>) -> Option<OwnedFd> {
++    match manager
++        .inhibit(
++            InhibitType::Sleep,
++            "cosmic-comp",
++            "Finish display detection before sleep",
++            "delay",
++        )
++        .await
++    {
++        Ok(fd) => Some(fd),
++        Err(err) => {
++            warn!(
++                ?err,
++                "Cannot delay sleep for KMS; still observing PrepareForSleep"
++            );
++            None
++        }
++    }
++}
++
++// The lock is for the current sleep cycle only. Subscribe before acquiring it,
++// then sample the property in case logind was already preparing for sleep.
++pub(super) async fn monitor(conn: &Connection, tx: Sender<Transition>) -> zbus::Result<()> {
++    let manager = ManagerProxy::builder(conn)
++        .cache_properties(CacheProperties::No)
++        .build()
++        .await?;
++    let signals = manager.receive_prepare_for_sleep().await?;
++    let owners = manager.inner().receive_owner_changed().await?;
++    enum Event {
++        Prepare(bool),
++        Owner(bool),
++    }
++    let mut events = stream::select(
++        signals.filter_map(|signal| {
++            std::future::ready(signal.args().ok().map(|args| Event::Prepare(args.start)))
++        }),
++        owners.map(|owner| Event::Owner(owner.is_some())),
++    );
++    let mut lock = arm(&manager).await;
++    if manager.preparing_for_sleep().await.unwrap_or(false)
++        && tx.send(Transition::Preparing(lock.take())).is_err()
++    {
++        return Ok(());
++    }
++    while let Some(event) = events.next().await {
++        let rearm = matches!(event, Event::Prepare(false)) && lock.is_none();
++        let next = match event {
++            Event::Prepare(true) => Transition::Preparing(lock.take()),
++            Event::Prepare(false) => Transition::Awake,
++            // logind can restart. Its old inhibitor fd is no longer valid.
++            Event::Owner(false) => {
++                lock = None;
++                if tx.send(Transition::Awake).is_err() {
++                    break;
++                }
++                continue;
++            }
++            Event::Owner(true) => {
++                lock = arm(&manager).await;
++                if manager.preparing_for_sleep().await.unwrap_or(false) {
++                    Transition::Preparing(lock.take())
++                } else {
++                    Transition::Awake
++                }
++            }
++        };
++        if tx.send(next).is_err() {
++            break;
++        }
++        if rearm {
++            lock = arm(&manager).await;
++        }
++    }
++    Ok(())
++}
+diff --git a/src/dbus/mod.rs b/src/dbus/mod.rs
+index 89204d0..64114c3 100644
+--- a/src/dbus/mod.rs
++++ b/src/dbus/mod.rs
+@@ -1,17 +1,12 @@
+-use crate::{
+-    state::{BackendData, Common, State},
+-    utils::prelude::OutputExt,
+-};
++use crate::state::{Common, State};
+ use anyhow::{Context, Result};
+ use calloop::{InsertError, LoopHandle, stream::StreamSource};
+-use cosmic_comp_config::output::comp::OutputState;
+ use std::{
+     cell::{RefCell, RefMut},
+     collections::HashMap,
+     rc::Rc,
+     sync::{Arc, Mutex},
+ };
+-use tracing::{error, warn};
+ 
+ pub mod a11y_keyboard_monitor;
+ use a11y_keyboard_monitor::A11yKeyboardMonitorState;
+@@ -129,36 +124,9 @@ async fn power_hot_plug_task(
+         Ok(power_daemon) => {
+             if let Ok(stream) = power_daemon.receive_hot_plug_detect().await {
+                 let source = StreamSource::new(stream).unwrap();
+-                evlh.insert_source(source, |_, _, state| {
+-                    let nodes = match &mut state.backend {
+-                        BackendData::Kms(kms) => {
+-                            kms.drm_devices.keys().cloned().collect::<Vec<_>>()
+-                        }
+-                        _ => Vec::new(),
+-                    };
+-                    let mut added = Vec::new();
+-                    for node in nodes {
+-                        match state.device_changed(node.dev_id()) {
+-                            Ok(outputs) => added.extend(outputs),
+-                            Err(err) => {
+-                                tracing::error!(?err, "Failed to update drm device {}.", node)
+-                            }
+-                        }
+-                    }
+-                    if let Err(err) = state.refresh_output_config() {
+-                        warn!("Unable to load output config: {}", err);
+-                        if !added.is_empty() {
+-                            for output in added {
+-                                output.config_mut().enabled = OutputState::Disabled;
+-                            }
+-                            if let Err(err) = state.refresh_output_config() {
+-                                error!("Unrecoverable config error: {}", err);
+-                            }
+-                        }
+-                    }
+-                })
+-                .map_err(|InsertError { error, .. }| error)
+-                .with_context(|| "Failed to add channel to event_loop")?;
++                evlh.insert_source(source, |_, _, state| state.power_hotplug())
++                    .map_err(|InsertError { error, .. }| error)
++                    .with_context(|| "Failed to add channel to event_loop")?;
+             }
+         }
+         Err(err) => {
+diff --git a/src/wayland/handlers/output_configuration.rs b/src/wayland/handlers/output_configuration.rs
+index 4f7000f..7f363ad 100644
+--- a/src/wayland/handlers/output_configuration.rs
++++ b/src/wayland/handlers/output_configuration.rs
+@@ -5,7 +5,7 @@ use smithay::{output::Output, utils::Point};
+ use tracing::{error, warn};
+ 
+ use crate::{
+-    state::State,
++    state::{BackendData, State},
+     utils::prelude::OutputExt,
+     wayland::protocols::output_configuration::{
+         ModeConfiguration, OutputConfiguration, OutputConfigurationHandler,
+@@ -45,6 +45,12 @@ impl State {
+         test_only: bool,
+         mut conf: Vec<(Output, OutputConfiguration)>,
+     ) -> bool {
++        // Do not mutate the saved layout or report a successful modeset
++        // when KMS cannot be touched. A client may retry after activation.
++        if matches!(&self.backend, BackendData::Kms(kms) if !kms.display_ready()) {
++            return false;
++        }
++
+         if conf
+             .iter()
+             .all(|(_, conf)| matches!(conf, OutputConfiguration::Disabled))

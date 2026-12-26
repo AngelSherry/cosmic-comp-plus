@@ -5,7 +5,7 @@
 
 pkgname=cosmic-comp-plus
 pkgver=1.12.0
-pkgrel=3.45
+pkgrel=3.46
 epoch=1
 pkgdesc='COSMIC compositor with patches for displays, input and window management'
 arch=(x86_64)
@@ -128,6 +128,8 @@ source+=('xwayland-menu-overlap-paint-1.12.patch')
 b2sums+=('7467df2ef1ae23689e11749c2debac5e2314d0d2af367e1030d95f9a9d8c1b0b11c0757482e0fa87b84417fcb2d20e14e1d5ae1fb7690b5970c9903c046e774f')
 source+=('lid-active-external-1.12.patch')
 b2sums+=('9fad5bb9fb5ca4755b6a59ddb0b3b28da2fb7ec788528810d3f115ecd42625fd544c99cae3128b4686811b873f6c8d4cdd39756f2f3802aad887be008256c9bb')
+source+=('kms-sleep-gate-1.12.patch')
+b2sums+=('bb40eb169f9b6719784186308a46015e2116b332aa805b6c3929b236b936b232cead14ce38e6f2bbdc648df757a7c7208197367ccb857a4ebd44b2107b9a1035')
 source+=('smithay-popup-lifecycle-only.patch')
 b2sums+=('966f64a19a55857c501ba3b90e962970abe055a9650f3d8c3b4b30248b6aca5b12be9c18e18c9817f4f647b7388024dac8c812adea1c92641f7ff4a623b8eb6c')
 source+=('smithay-transfer-buffer-lifetime.patch')
@@ -160,6 +162,8 @@ source+=('smithay-xwm-workarea-1.12.patch')
 b2sums+=('56c2807155423182d31ded58dacc4ba35dd5a0769e945179b2899767a275b90dd34f8ddd4ea36f86ef5aaa2ef947bd9d151d589625b7720451f587b2491b9764')
 source+=('smithay-xwm-tray-menu-1.12.patch')
 b2sums+=('7313287fe0a4fbc111e05967d208fd7f5801be445d5c7d8e02a715fb7850bffc1d341a7297fa80e1c839c6ea112982fa0558cf822a830c7fe163fe7111ff29b3')
+source+=('smithay-libseat-disable-1.12.patch')
+b2sums+=('f52727f4f215f5c10a68280ca196c9001a3e7a17d6ec793c71fd94123b134c63e7e9f0a51832eae8c2d8a7db94bced4ef6c9e5b533a09342f0ea918fc1889a49')
 source+=('prepare-popup-smithay.py')
 b2sums+=('e8b21326fac8ca6fb106961464919621d27c42748a84eb75454de81dbf99eea5a6a46e67b8502c22e1ddb0156eedd3aed179b5f8a23dc1de5d6a585051f3f48f')
 # END AUR XWayland baseline
@@ -213,11 +217,13 @@ prepare() {
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/xwayland-menu-split-paint-1.12.patch"
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/xwayland-menu-overlap-paint-1.12.patch"
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/lid-active-external-1.12.patch"
+  patch --batch --fuzz=0 -Np1 -i "${srcdir}/kms-sleep-gate-1.12.patch"
 
   cargo fetch --locked
   python3 "${srcdir}/prepare-popup-smithay.py" "$PWD" "${srcdir}/smithay-popup-lifecycle-only.patch" "${srcdir}/smithay-transfer-buffer-lifetime.patch" "${srcdir}/smithay-native-draw-damage.patch" "${srcdir}/smithay-backdrop-dependency-order.patch" "${srcdir}/smithay-retained-surface-textures.patch" "${srcdir}/smithay-blit-read-buffer.patch" "${srcdir}/smithay-backdrop-occlusion.patch" "${srcdir}/smithay-shadow-copy-damage.patch" "${srcdir}/smithay-shadow-read-lifetime.patch" "${srcdir}/smithay-shadow-fence-fanout.patch" "${srcdir}/smithay-memory-copy-layout.patch" "${srcdir}/smithay-frame-copy-damage-union.patch" "${srcdir}/smithay-transfer-diagnostics.patch" "${srcdir}/smithay-occluded-content-damage.patch"
   patch --batch --fuzz=0 -Np1 -d "${srcdir}/smithay-local" -i "${srcdir}/smithay-xwm-workarea-1.12.patch"
   patch --batch --fuzz=0 -Np1 -d "${srcdir}/smithay-local" -i "${srcdir}/smithay-xwm-tray-menu-1.12.patch"
+  patch --batch --fuzz=0 -Np1 -d "${srcdir}/smithay-local" -i "${srcdir}/smithay-libseat-disable-1.12.patch"
   sed 's/lto = "fat"/lto = "thin"/' -i Cargo.toml
 }
 
