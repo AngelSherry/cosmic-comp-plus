@@ -12,6 +12,7 @@ A patched build of the COSMIC compositor for Arch Linux. It improves multi-monit
 - Reduce trails from window shadows and background blur on dual-GPU systems.
 - Fix laptops failing to suspend when the lid closes with an external display connected but disabled.
 - Prevent display detection from interrupting suspend when you close the lid or choose Sleep.
+- The [optional NVIDIA resume guard](integration/README.en.md) can check and restore display ownership even when app names contain spaces.
 - Keep Sunshine from capturing unfinished frames.
 - Show touch points in the stream when using Moonlight’s touchscreen controls.
 

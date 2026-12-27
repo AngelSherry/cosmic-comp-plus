@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Bounded COSMIC/NVIDIA resume recovery; never runs outside explicit service invocation."""
+import re
 import argparse,fcntl,json,os,pathlib,signal,struct,subprocess,time,ctypes,stat,platform
 P=pathlib.Path
 
@@ -9,12 +10,62 @@ def cmd(*args):
 def properties(*args):
     return dict(line.split('=',1) for line in cmd('loginctl',*args).splitlines() if '=' in line)
 
-def client_state(text):
-    rows=[line.split() for line in text.splitlines()[1:] if line.strip()]
-    if not rows or any(len(r)<6 or r[3] not in ('y','n') for r in rows):
-        raise RuntimeError('Unrecognized DRM clients table')
-    return {'master':any(r[3]=='y' for r in rows),
-            'logind':any(r[0]=='systemd-logind' for r in rows)}
+class ClientTableError(RuntimeError):
+    """Do not infer a missing master or switch VTs from an incomplete snapshot."""
+
+
+def client_state(text, minor=None):
+    # debugfs pads "command" in bytes. Both command and the optional client
+    # name may contain spaces, and task names need not be valid UTF-8.
+    raw = text if isinstance(text, bytes) else text.encode('utf-8', 'surrogateescape')
+    header, *rows = raw.split(b'\n')
+    columns = header.split()
+    tails = {
+        (): rb'',
+        (b'magic',): rb'\s+[0-9]+',
+        (b'magic', b'name'): rb'\s+[0-9]+\s+.*',
+        (b'magic', b'name', b'id'): rb'\s+[0-9]+\s+.*\s+[0-9]+',
+    }
+    tail = tails.get(tuple(columns[6:]))
+    if (columns[:6] not in (b'command tgid dev master a uid'.split(),
+                           b'command pid dev master a uid'.split()) or tail is None):
+        raise ClientTableError('Unrecognized DRM clients header')
+
+    width = header.index(b'command') + len(b'command')
+    command = rb'(.{%d})' % width if width > len(b'command') else rb'(.+?)'
+    pattern = re.compile(command + rb'\s+-?[0-9]+\s+([0-9]+)\s+([yn])\s+[yn]\s+(-?[0-9]+)' + tail + rb'\s*')
+    seen = master = logind = False
+    for lineno, row in enumerate(rows, 2):
+        if not row.strip():
+            continue
+        match = pattern.fullmatch(row)
+        if not match:
+            raise ClientTableError(f'Unrecognized DRM clients row {lineno}')
+        comm, dev, owner, uid = match.groups()
+        # Render-node clients share this table but cannot establish card ownership.
+        if minor is not None and dev != str(minor).encode('ascii'):
+            continue
+        seen = True
+        master |= owner == b'y'
+        logind |= comm.strip() == b'systemd-logind' and uid == b'0'
+    if not seen:
+        raise ClientTableError('No primary DRM clients')
+    return {'master': master, 'logind': logind}
+
+
+def card_state(card):
+    minor = card.name[4:]
+    path = P('/sys/kernel/debug/dri') / minor / 'clients'
+    # A teardown can race a read. Retry once, then fail closed without
+    # copying application names or the clients table into the journal.
+    for attempt in range(2):
+        try:
+            return client_state(path.read_bytes(), minor)
+        except (ClientTableError, OSError) as error:
+            if attempt:
+                raise ClientTableError(f'{card.name}: {error}') from error
+            time.sleep(0.05)
+
 
 def snapshot():
     sid=properties('show-seat','seat0','-p','ActiveSession').get('ActiveSession','')
@@ -37,7 +88,7 @@ def snapshot():
         if not card.name[4:].isdigit(): continue
         vendor=(card/'device/vendor').read_text().strip()
         if vendor not in ('0x10de','0x1002'): continue
-        state=client_state((P('/sys/kernel/debug/dri')/card.name[4:]/'clients').read_text())
+        state=card_state(card)
         state['vendor']=vendor;cards[card.name]=state
     return {'session':sid,'vt':vt,'uid':uid,'pid':compositors[0],'cards':cards}
 
@@ -178,6 +229,8 @@ def main(check=False):
                 log('direct-master-verification',state=restored)
                 if identity(restored)==identity(first) and all(v['master'] for v in restored['cards'].values()):
                     log('recovered-without-vt');return
+        except ClientTableError:
+            raise
         except Exception as e:
             log('direct-master-unavailable',error=str(e)[:240])
         spare=spare_vt()
