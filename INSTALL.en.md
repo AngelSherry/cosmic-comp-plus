@@ -2,20 +2,20 @@
 
 [繁體中文](INSTALL.md) · English
 
-[Upstream revision](https://github.com/pop-os/cosmic-comp/tree/0681eaf68324d2afd8cac175d1e10a22b7d34cdf) · `cosmic-comp-plus 1:1.12.0-3.46` · 57 patches
+[Upstream revision](https://github.com/pop-os/cosmic-comp/tree/0681eaf68324d2afd8cac175d1e10a22b7d34cdf) · `cosmic-comp-plus 1:1.12.0-3.48` · 59 patches
 
 ## Install or upgrade
 
 `cosmic-comp-plus`, `cosmic-comp`, and `cosmic-comp-vrr-fix` are complete compositors. Only one can be installed at a time. Keep your current package file for rollback. Do not uninstall it first.
 
-Download the x86_64 package and `SHA256SUMS` from [the same release](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46). This prebuilt package needs `libdisplay-info.so.3`. If `pacman -T` lists a missing dependency, [build from source](#build-from-source) instead.
+Download the x86_64 package and `SHA256SUMS` from [the same release](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.48). This prebuilt package needs `libdisplay-info.so.3`. If `pacman -T` lists a missing dependency, [build from source](#build-from-source) instead.
 
 In the directory containing both files, run:
 
 ```sh
 sha256sum -c SHA256SUMS &&
 pacman -T 'libdisplay-info.so=3-64' &&
-sudo pacman -U ./cosmic-comp-plus-1.12.0-3.46-x86_64.pkg.tar.zst
+sudo pacman -U ./cosmic-comp-plus-1.12.0-3.48-x86_64.pkg.tar.zst
 ```
 
 If pacman reports a conflict, check that it proposes removing your previous compositor, then confirm the swap in the same transaction. Save your work, log out, and log back in.

@@ -5,7 +5,7 @@
 
 pkgname=cosmic-comp-plus
 pkgver=1.12.0
-pkgrel=3.46
+pkgrel=3.48
 epoch=1
 pkgdesc='COSMIC compositor with patches for displays, input and window management'
 arch=(x86_64)
@@ -130,6 +130,10 @@ source+=('lid-active-external-1.12.patch')
 b2sums+=('9fad5bb9fb5ca4755b6a59ddb0b3b28da2fb7ec788528810d3f115ecd42625fd544c99cae3128b4686811b873f6c8d4cdd39756f2f3802aad887be008256c9bb')
 source+=('kms-sleep-gate-1.12.patch')
 b2sums+=('bb40eb169f9b6719784186308a46015e2116b332aa805b6c3929b236b936b232cead14ce38e6f2bbdc648df757a7c7208197367ccb857a4ebd44b2107b9a1035')
+source+=('floating-placement-1.12.patch')
+b2sums+=('cf02c1fa2407b382ca9860a1ec48eff35d0ce7793346eb6ba9ed77535d2cb9eaa85137c5eb8f77d8bea847c6ab79b826e32198ad8be8e74e69086d63707d4019')
+source+=('xwayland-click-grab-focus-1.12.patch')
+b2sums+=('336007a9a6c3fd2cd8fa7958c535faf307824dfaa43841904adc773bf42ab2389c73b28c3f121688823620125e33ad05a8009ff62b1d4715432391a7d5233a4e')
 source+=('smithay-popup-lifecycle-only.patch')
 b2sums+=('966f64a19a55857c501ba3b90e962970abe055a9650f3d8c3b4b30248b6aca5b12be9c18e18c9817f4f647b7388024dac8c812adea1c92641f7ff4a623b8eb6c')
 source+=('smithay-transfer-buffer-lifetime.patch')
@@ -218,6 +222,8 @@ prepare() {
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/xwayland-menu-overlap-paint-1.12.patch"
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/lid-active-external-1.12.patch"
   patch --batch --fuzz=0 -Np1 -i "${srcdir}/kms-sleep-gate-1.12.patch"
+  patch --batch --fuzz=0 -Np1 -i "${srcdir}/floating-placement-1.12.patch"
+  patch --batch --fuzz=0 -Np1 -i "${srcdir}/xwayland-click-grab-focus-1.12.patch"
 
   cargo fetch --locked
   python3 "${srcdir}/prepare-popup-smithay.py" "$PWD" "${srcdir}/smithay-popup-lifecycle-only.patch" "${srcdir}/smithay-transfer-buffer-lifetime.patch" "${srcdir}/smithay-native-draw-damage.patch" "${srcdir}/smithay-backdrop-dependency-order.patch" "${srcdir}/smithay-retained-surface-textures.patch" "${srcdir}/smithay-blit-read-buffer.patch" "${srcdir}/smithay-backdrop-occlusion.patch" "${srcdir}/smithay-shadow-copy-damage.patch" "${srcdir}/smithay-shadow-read-lifetime.patch" "${srcdir}/smithay-shadow-fence-fanout.patch" "${srcdir}/smithay-memory-copy-layout.patch" "${srcdir}/smithay-frame-copy-damage-union.patch" "${srcdir}/smithay-transfer-diagnostics.patch" "${srcdir}/smithay-occluded-content-damage.patch"

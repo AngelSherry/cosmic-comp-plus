@@ -4,7 +4,7 @@
 
 適用於 Arch Linux 的 COSMIC 視窗合成器修補版，改善多螢幕顯示、遊戲滑鼠控制和視窗選單。套件名稱為 `cosmic-comp-plus`，前身為 `cosmic-comp-vrr-fix`。
 
-[下載 x86_64 套件](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46) · [安裝、升級與回退](INSTALL.md) · [選用設定](integration/README.md)
+[下載 x86_64 套件](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.48) · [安裝、升級與回退](INSTALL.md) · [選用設定](integration/README.md)
 
 ## 顯示與串流
 
@@ -20,6 +20,7 @@
 
 - 讓 XWayland 游標在分數縮放下與桌面的尺寸、主題一致。
 - [Steam 疊加層防護](INSTALL.md#steam)：遊戲結束後，清理卡住的疊加層，讓 Steam 開著時也能自動睡眠。
+- 修正在視窗外放開滑鼠按鍵後，部分遊戲的視角左右轉到一半就卡住的問題。
 - 修正遊戲鎖定或釋放滑鼠時，視角突然跳轉或卡住的問題。
 
 <table><tr><td width="512">
@@ -30,6 +31,7 @@ https://github.com/user-attachments/assets/4191e6b4-5760-49d6-9660-7855c117852f
 
 ## 視窗與選單
 
+- 避免連續開啟浮動視窗時，新視窗超出螢幕右側。
 - 修正 Qt 程式切換下拉選單時，選單一打開就關閉的問題。
 - 修正 GTK 程式的下拉選單或右鍵選單偶爾打不開的問題。
 - 修正 Wine 下拉選單和子選單偏離點擊位置的問題。

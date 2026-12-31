@@ -1,0 +1,43 @@
+--- a/src/shell/focus/mod.rs
++++ b/src/shell/focus/mod.rs
+@@ -15,7 +15,10 @@
+         LayerSurface, PopupUngrabStrategy, WindowSurfaceType, find_popup_root_surface,
+         layer_map_for_output,
+     },
+-    input::{Seat, pointer::MotionEvent},
++    input::{
++        Seat,
++        pointer::{ClickGrab, MotionEvent},
++    },
+     output::Output,
+     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+     utils::{IsAlive, Point, SERIAL_COUNTER, Serial},
+@@ -886,11 +889,27 @@
+         let position = pointer.current_location().as_global();
+ 
+         let shell = state.common.shell.write();
++        let locked = shell.session_lock.is_some();
+         let under = State::surface_under(position, &output, &shell)
+             .map(|(target, pos)| (target, pos.as_logical()));
+         drop(shell);
+ 
+-        if pointer.current_focus().as_ref() != under.as_ref().map(|(target, _)| target) {
++        let current = pointer.current_focus();
++        if current.as_ref() != under.as_ref().map(|(target, _)| target) {
++            // ClickGrab redirects this stationary refresh to its original surface.
++            // A stray absolute motion batched with button release can leave
++            // Xwayland's master pointer in absolute mode despite relative input.
++            // Re-evaluate the surface on the next refresh after the grab ends.
++            if !locked
++                && let Some(target) = current.as_ref()
++                && target.alive()
++                && let Some(xwm) = state.common.xwayland_state.as_ref()
++                && target.is_client(&xwm.client)
++                && pointer.with_grab(|_, grab| grab.is::<ClickGrab<State>>()) == Some(true)
++            {
++                return;
++            }
++
+             pointer.motion(
+                 state,
+                 under,

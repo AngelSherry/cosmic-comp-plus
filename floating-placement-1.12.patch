@@ -1,0 +1,55 @@
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -590,6 +590,12 @@
+                             true
+                         };
+ 
++                        // The cascade starts from the previous window, but the right
++                        // limit must use the incoming window's width, in work-area units.
++                        let left = output_geometry.loc.x;
++                        let rightmost =
++                            left + (output_geometry.size.w - win_geo.size.w - 16).max(0);
++                        let mut x = geometry.loc.x as i32;
+                         if new_column {
+                             let min_y = self
+                                 .spawn_order
+@@ -604,25 +610,15 @@
+                                 .unwrap() as u32;
+                             geometry.loc.y = min_y.saturating_sub(16);
+ 
+-                            match geometry.loc.x.checked_sub(144) {
+-                                Some(new_x) => geometry.loc.x = new_x,
+-                                None => {
+-                                    // if we go out to the left, cycle around to the right
+-                                    geometry.loc.x =
+-                                        ((output_geometry.loc.x + output_geometry.size.w) as u32)
+-                                            .saturating_sub(geometry.size.w + 16)
+-                                }
+-                            };
++                            // Wrap to the right if the next column would cross the left edge.
++                            x = if x - left < 144 { rightmost } else { x - 144 };
+                         }
+ 
+-                        // check padding again
+-                        if geometry.loc.x < (output_geometry.loc.x + 16) as u32 {
+-                            geometry.loc.x = (output_geometry.loc.x + 16) as u32;
+-                        }
++                        // Both the stagger and the column shift can cross the right edge.
++                        let x = x.max(left + 16).min(rightmost);
+                         if geometry.loc.y < (output_geometry.loc.y + 16) as u32 {
+                             geometry.loc.y = (output_geometry.loc.y + 16) as u32;
+                         }
+-                        // if the width would be too high, we wouldn't be here
+                         if geometry.loc.y as i32 + win_geo.size.h
+                             > (output_geometry.loc.y + output_geometry.size.h - 16)
+                         {
+@@ -631,7 +627,7 @@
+                                 - geometry.loc.y as i32;
+                         }
+ 
+-                        Point::<i32, Logical>::from((geometry.loc.x as i32, geometry.loc.y as i32))
++                        Point::<i32, Logical>::from((x, geometry.loc.y as i32))
+                     })
+                     .unwrap_or_else(|| {
+                         (

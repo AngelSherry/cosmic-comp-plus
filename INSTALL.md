@@ -2,20 +2,20 @@
 
 繁體中文 · [English](INSTALL.en.md)
 
-[上游固定版本](https://github.com/pop-os/cosmic-comp/tree/0681eaf68324d2afd8cac175d1e10a22b7d34cdf) · `cosmic-comp-plus 1:1.12.0-3.46` · 57 份補丁
+[上游固定版本](https://github.com/pop-os/cosmic-comp/tree/0681eaf68324d2afd8cac175d1e10a22b7d34cdf) · `cosmic-comp-plus 1:1.12.0-3.48` · 59 份補丁
 
 ## 安裝或從舊版升級
 
 `cosmic-comp-plus`、`cosmic-comp` 和 `cosmic-comp-vrr-fix` 都是完整的合成器，只能安裝其中一個。請先保留目前的套件檔供回退，無須事先移除舊包。
 
-從[同版 Release](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46) 下載套件與 `SHA256SUMS`。這一版需要 `libdisplay-info.so.3`。若 `pacman -T` 列出缺少的相依項目，請改用[原始碼建置](#從原始碼建置)。
+從[同版 Release](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.48) 下載套件與 `SHA256SUMS`。這一版需要 `libdisplay-info.so.3`。若 `pacman -T` 列出缺少的相依項目，請改用[原始碼建置](#從原始碼建置)。
 
 在兩個檔案所在的目錄執行：
 
 ```sh
 sha256sum -c SHA256SUMS &&
 pacman -T 'libdisplay-info.so=3-64' &&
-sudo pacman -U ./cosmic-comp-plus-1.12.0-3.46-x86_64.pkg.tar.zst
+sudo pacman -U ./cosmic-comp-plus-1.12.0-3.48-x86_64.pkg.tar.zst
 ```
 
 若 pacman 提示衝突，確認要移除的是原本的合成器，再同意於同一筆交易中換包。安裝後請儲存工作，登出並重新登入。

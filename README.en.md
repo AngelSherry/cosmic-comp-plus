@@ -4,7 +4,7 @@
 
 A patched build of the COSMIC compositor for Arch Linux. It improves multi-monitor behavior, mouse control in games, and window menus. The package is now called `cosmic-comp-plus` (formerly `cosmic-comp-vrr-fix`).
 
-[Download for x86_64](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.46) · [Install, upgrade, or roll back](INSTALL.en.md) · [Optional setup](integration/README.en.md)
+[Download for x86_64](https://github.com/AngelSherry/cosmic-comp-plus/releases/tag/v1.12.0-3.48) · [Install, upgrade, or roll back](INSTALL.en.md) · [Optional setup](integration/README.en.md)
 
 ## Displays and streaming
 
@@ -20,6 +20,7 @@ A patched build of the COSMIC compositor for Arch Linux. It improves multi-monit
 
 - Match the desktop cursor size and theme in XWayland at fractional scales.
 - Let the system sleep with Steam open by [cleaning up stuck overlays](INSTALL.en.md#steam) after a game exits.
+- Fix the camera stopping mid-turn in some games after releasing a mouse button outside a window.
 - Fix the camera jumping or freezing when a game locks or releases the pointer.
 
 <table><tr><td width="512">
@@ -30,6 +31,7 @@ https://github.com/user-attachments/assets/4191e6b4-5760-49d6-9660-7855c117852f
 
 ## Windows and menus
 
+- Keep newly opened floating windows from extending past the right edge of the screen.
 - Keep Qt drop-down menus open when switching between them.
 - Fix GTK drop-down and context menus sometimes failing to open.
 - Position Wine menus and submenus next to their controls.
